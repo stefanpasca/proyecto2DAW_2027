@@ -1,0 +1,73 @@
+# Integracion continua de Educate
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['entrega-*']
+  pull_request:
+
+jobs:
+  tests:
+    name: Tests de Laravel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, zip, intl, bcmath
+      - run: composer install --no-interaction --prefer-dist
+      - run: cp .env.example .env && php artisan key:generate
+      - run: php artisan test
+
+  docker:
+    name: Imagen Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f docker/php/Dockerfile -t educate-app .
+      - name: Laravel arranca dentro de la imagen
+        run: |
+          docker run --rm -v "$PWD:/var/www/html" educate-app bash -c \
+            "composer install --no-interaction && cp .env.example .env && php artisan key:generate && php artisan --version"
+
+  docs:
+    name: Memoria y presentacion en PDF
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Memoria (Pandoc)
+        if: hashFiles('docs/memoria/memoria.md') != ''
+        run: |
+          mkdir -p build
+          docker run --rm -v "$PWD:/data" -w /data/docs/memoria pandoc/latex:latest \
+            memoria.md --citeproc -o /data/build/memoria.pdf
+      - name: Presentacion (Marp)
+        if: hashFiles('docs/presentacion/presentacion.md') != ''
+        run: |
+          mkdir -p build
+          docker run --rm -v "$PWD:/home/marp/app" -e MARP_USER="$(id -u):$(id -g)" marpteam/marp-cli \
+            docs/presentacion/presentacion.md --pdf --allow-local-files -o build/presentacion.pdf
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('build/*.pdf') != ''
+        with:
+          name: documentacion-pdf
+          path: build/*.pdf
+
+  release:
+    name: Publicar la entrega
+    if: startsWith(github.ref, 'refs/tags/entrega-')
+    needs: [tests, docker, docs]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentacion-pdf
+          path: build
+        continue-on-error: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: build/*.pdf
